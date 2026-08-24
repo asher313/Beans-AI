@@ -1,0 +1,33 @@
+# The local stack (Ch. 15 §15.3): Postgres+pgvector, Redis, Langfuse.
+# One file, one command — every developer runs the real architecture locally (Ch. 13).
+services:
+  db:
+    image: pgvector/pgvector:pg16          # Postgres 16 with the vector extension
+    environment:
+      POSTGRES_USER: beans
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: beans
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data    # data survives restarts
+      - ./docker/initdb:/docker-entrypoint-initdb.d  # creates the langfuse database
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+
+  langfuse:
+    # Major-version pinned, never :latest (Ch. 13: pin everything). For production,
+    # pin an exact patch tag from https://hub.docker.com/r/langfuse/langfuse/tags.
+    image: langfuse/langfuse:2
+    ports: ["3000:3000"]
+    depends_on: [db]
+    environment:
+      DATABASE_URL: postgresql://beans:devpassword@db:5432/langfuse
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: dev-only-nextauth-secret-change-me
+      SALT: dev-only-salt-change-me
+      TELEMETRY_ENABLED: "false"
+
+volumes:
+  pgdata: {}

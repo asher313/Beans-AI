@@ -1,0 +1,22 @@
+# Secrets — NEVER commit these (Ch. 14: credential exposure)
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+
+# Local data
+pgdata/
+*.log
+.DS_Store
