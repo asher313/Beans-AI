@@ -1,4 +1,4 @@
-# The local stack (Ch. 15 §15.3): Postgres+pgvector, Redis, Langfuse.
+# The local stack (Ch. 15 §15.7): Postgres+pgvector, Redis, Langfuse.
 # One file, one command — every developer runs the real architecture locally (Ch. 13).
 services:
   db:

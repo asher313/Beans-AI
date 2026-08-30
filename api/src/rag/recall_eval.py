@@ -22,13 +22,16 @@ K = 6
 
 def question_hit(question: dict, chunks) -> bool:
     """A question is a hit if any top-k chunk comes from the labeled document
-    and (when given) contains the labeled phrase."""
+    and (when given) contains the labeled phrase. Whitespace is normalized on
+    both sides so a phrase wrapped across a line break in the source document
+    still counts — the exam grades meaning, not line layout."""
     doc = question["doc"]
-    phrase = question.get("must_contain", "").lower()
+    phrase = " ".join(question.get("must_contain", "").lower().split())
     for chunk in chunks:
         if not chunk.source.endswith(doc):
             continue
-        if not phrase or phrase in chunk.text.lower():
+        text = " ".join(chunk.text.lower().split())
+        if not phrase or phrase in text:
             return True
     return False
 

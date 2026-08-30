@@ -1,4 +1,4 @@
-"""Beans' seven tools, mock-backed (Ch. 9 "Back at Sunrise Coffee", Ch. 15 §15.6).
+"""Beans' seven tools, mock-backed (Ch. 9 "Back at Sunrise Coffee", Ch. 15 §15.10).
 
 Mocks return realistic fixture data so the whole loop can be built and tested
 before any real store system is wired in — a standard professional move. Swap

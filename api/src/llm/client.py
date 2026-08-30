@@ -1,4 +1,4 @@
-"""The model client — choke point one (Ch. 7, Ch. 15 §15.4).
+"""The model client — choke point one (Ch. 7, Ch. 15 §15.8).
 
 Every model call Beans ever makes flows through the one class in this file.
 It owns: the routing cascade (route -> tier -> model ID), retries with

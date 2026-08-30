@@ -1,4 +1,4 @@
-"""Initial schema — the system of record (Ch. 11, Ch. 15 §15.5).
+"""Initial schema — the system of record (Ch. 11, Ch. 15 §15.9).
 
 Creates: users, sessions (with per-session cost), messages, tool_calls (the
 audit trail), memories, documents, chunks (pgvector), prompts (versioned
@@ -48,6 +48,9 @@ def upgrade() -> None:
         sa.CheckConstraint("role IN ('user','assistant','tool')", name="messages_role_check"),
     )
     # The audit trail: tier + approved_by on every gated action (Ch. 11).
+    # session_id deliberately has NO foreign key: the audit record must write
+    # even when the session row does not exist yet — an audit trail that can
+    # fail is not one (book §15.9). Every other table takes the stricter path.
     op.create_table(
         "tool_calls",
         sa.Column("id", UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),

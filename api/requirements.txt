@@ -1,4 +1,4 @@
-# Backend dependencies for Beans (Ch. 15 §15.2). Major versions pinned loosely;
+# Backend dependencies for Beans (Ch. 15 §15.6). Major versions pinned loosely;
 # pin exact versions in the built container image (Ch. 13: pin everything).
 fastapi>=0.110,<1
 uvicorn[standard]>=0.29,<1

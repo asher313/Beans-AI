@@ -1,4 +1,4 @@
-"""The tool registry — one gate for everything (Ch. 9 §9.4, Ch. 15 §15.6).
+"""The tool registry — one gate for everything (Ch. 9 §9.4, Ch. 15 §15.10).
 
 Every tool call, regardless of which tool, passes the same seven checks, in
 order. This file is the tools layer's entire contract, implemented verbatim:

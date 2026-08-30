@@ -1,6 +1,8 @@
 # Beans — the Sunrise Coffee Roasters assistant
 
-The complete, runnable companion system to the textbook's Part III walkthrough:
+The complete, runnable companion system to Part III of *Understanding and
+Building Agentic AI Systems* (the textbook's chapters 15–17 walk this
+repository file by file, with every command shown for macOS and Windows):
 an agentic AI assistant for a fictional online coffee roaster. Beans answers
 product and policy questions from Sunrise's own documents with citations, looks
 up orders and subscriptions through tools, pauses subscriptions, escalates to
@@ -52,11 +54,14 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r api/requirements.txt
 cd api && alembic upgrade head && cd ..
 
+# 3.5 Stage One's proof of agency — the first loop, no Docker needed
+cd api && python ../ops/try_beans.py && cd ..
+
 # 4. Ingest the Sunrise document corpus (worker + enqueue)
 cd api
 python -m src.rag.ingest &            # queue worker
 python -m src.rag.ingest enqueue ../data/documents
-python -m src.rag.recall_eval ../data/labeled_questions.json   # retrieval's exam
+python -m src.rag.recall_eval ../data/labeled_questions.json   # retrieval's exam (25 labeled questions)
 
 # 5. Backend API
 uvicorn src.main:app --reload --port 8000
@@ -99,9 +104,36 @@ api/src/main.py            FastAPI: SSE /chat, /approvals resume path
 api/alembic/               initial schema migration (pgvector, seeded prompts)
 api/tests/                 unit tests + evals (seed cases, adversarial guards)
 data/documents/            the Sunrise corpus (acl-tagged markdown)
+data/labeled_questions.json  the 25-question Recall@6 exam labels
+ops/try_beans.py           Stage One's first agent loop (book §15.10)
 ops/staff_app.py           Streamlit staff app: chat, manifest, approval queue
 frontend/                  Next.js chat (SSE, tool status, citations, approvals)
 ```
+
+## Book ↔ repository map
+
+| Book step | Section | Where it lives |
+|---|---|---|
+| Step 1 — skeleton + dependencies | §15.6 | `api/requirements.txt`, `.env.example` |
+| Step 2 — local stack | §15.7 | `docker-compose.yml`, `docker/initdb/` |
+| Step 3 — model client | §15.8 | `api/src/config.py`, `api/src/llm/client.py` |
+| Step 4 — schema | §15.9 | `api/alembic/versions/0001_initial_schema.py` |
+| Step 5 — registry + first loop | §15.10 | `api/src/tools/`, `ops/try_beans.py` |
+| Step 6 — ingestion | §16.1 | `api/src/rag/ingest.py`, `api/src/rag/embed.py` |
+| Step 7 — retrieval + exam | §16.2 | `api/src/rag/retrieve.py`, `api/src/rag/recall_eval.py` |
+| Step 8 — context builder | §16.3 | `api/src/context/build.py`, `api/src/graph/deps.py` |
+| Step 9 — the graph + backend | §16.4 | `api/src/graph/beans.py`, `api/src/main.py` |
+| Step 10 — two frontends | §17.1 | `ops/staff_app.py`, `frontend/` |
+| Step 11 — the eval gate | §17.2 | `api/tests/`, `api/tests/evals/` |
+
+## Errata and updates
+
+The print edition is frozen; this repository is not. Corrections to the book
+and tool-version updates to this code are recorded here:
+
+- *(nothing yet — you found the repo before the first erratum did)*
+
+Found a mistake in the book or a broken command? Open a GitHub issue.
 
 A note on streaming granularity: tool `start`/`end` events are emitted when a
 graph node's update arrives (after execution), so a long tool call shows its

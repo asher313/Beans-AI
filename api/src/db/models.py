@@ -1,4 +1,4 @@
-"""The system of record (Ch. 11, Ch. 15 §15.5).
+"""The system of record (Ch. 11, Ch. 15 §15.9).
 
 Every table answers a chapter: tool_calls with tier and approved_by is the
 audit trail; memories with source_msg and superseded_by implements the memory
