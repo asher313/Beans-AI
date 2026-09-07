@@ -2,19 +2,27 @@
 
 The pure builder (context/build.py) takes plain data; this module is the thin
 impure shell that gathers that data — versioned prompt from the prompts table,
-retrieval for knowledge-bearing nodes, memory facts, history from state — and
-hands it over. Tests stub this whole layer with a two-line function.
+retrieval for knowledge-bearing nodes, memory facts SCOPED IN SQL, history
+from state, and the current run's native tool transcript — and hands it over.
+Tests stub this whole layer with a two-line function.
 """
 from __future__ import annotations
+
+import uuid
 
 from ..context.build import (
     ContextState, MemoryFact, PromptRecord, RetrievedChunk, ToolResultEntry, Turn,
     build_context, load_prompt,
 )
+from ..llm.client import ROUTES
 from ..rag.embed import embed_text
 from ..rag.retrieve import retrieve
 
 KNOWLEDGE_NODES = {"product"}  # nodes whose context includes retrieved documents
+
+# Which model route each node calls — its max_tokens is the output reserve
+# the builder must hold back (Ch. 10 §16.6: the budget is an invariant).
+NODE_ROUTES = {"classify": "classify"}   # every other node: the answer route
 
 # Fallback prompts if the prompts table is unreachable (dev convenience only;
 # production loads versioned prompts from the table — Ch. 16 §16.3).
@@ -35,6 +43,38 @@ FALLBACK_PROMPTS = {
 }
 
 
+def native_transcript(messages: list[dict]) -> list[dict]:
+    """Rebuild the CURRENT run's provider transcript from state: for each
+    assistant message that carries native content blocks, the tool_result
+    messages that answer its tool_use blocks, paired by tool_use_id. An
+    assistant message whose tool_use blocks are not all answered is skipped
+    (its text still reaches history), so a dangling pair can never be sent
+    (Ch. 15 §15.13)."""
+    # Only messages after the latest user turn belong to the current run.
+    start = 0
+    for i, m in enumerate(messages):
+        if m.get("role") == "user":
+            start = i + 1
+    run = messages[start:]
+    results_by_id = {m.get("tool_use_id"): m for m in run
+                     if m.get("role") == "tool" and m.get("tool_use_id")}
+    transcript: list[dict] = []
+    for m in run:
+        blocks = m.get("blocks") if m.get("role") == "assistant" else None
+        if not blocks:
+            continue
+        tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
+        if not tool_uses or not all(b.get("id") in results_by_id for b in tool_uses):
+            continue
+        transcript.append({"role": "assistant", "content": blocks})
+        transcript.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": b["id"],
+             "content": str(results_by_id[b["id"]].get("content", ""))}
+            for b in tool_uses
+        ]})
+    return transcript
+
+
 def make_context_builder(session_factory, llm=None, tracer=None, registry=None, budget: int = 8000):
     """Returns build_ctx(node, state) -> (messages, manifest) for the graph."""
 
@@ -48,6 +88,8 @@ def make_context_builder(session_factory, llm=None, tracer=None, registry=None, 
                                   text=FALLBACK_PROMPTS.get(node, FALLBACK_PROMPTS["orders"]))
 
         # History: everything but the latest user message, mapped to turns.
+        # Assistant messages that were pure tool requests (no text) are not
+        # conversation; they live in the native transcript instead.
         msgs = state.get("messages", [])
         request = ""
         for m in reversed(msgs):
@@ -55,12 +97,17 @@ def make_context_builder(session_factory, llm=None, tracer=None, registry=None, 
                 request = m.get("content", "")
                 break
         history = [Turn(role=m["role"], content=str(m.get("content", "")))
-                   for m in msgs if m.get("role") in ("user", "assistant")][:-1]
+                   for m in msgs
+                   if m.get("role") == "user"
+                   or (m.get("role") == "assistant" and str(m.get("content", "")).strip())][:-1]
 
-        # Tool results from this run, freshest last in state -> age_rank 0.
+        # Tool results: native pairs for this run; legacy flattened entries
+        # only for results that carry no tool_use_id.
+        transcript = native_transcript(msgs)
         tool_results = [
             ToolResultEntry(tool=m.get("tool", "?"), result=str(m.get("content", "")), age_rank=i)
-            for i, m in enumerate(reversed([m for m in msgs if m.get("role") == "tool"]))
+            for i, m in enumerate(reversed([m for m in msgs
+                                            if m.get("role") == "tool" and not m.get("tool_use_id")]))
         ]
 
         # Retrieval, for knowledge-bearing nodes only — ACL from the user's
@@ -75,30 +122,41 @@ def make_context_builder(session_factory, llm=None, tracer=None, registry=None, 
                 chunks = [RetrievedChunk(id=str(c.id), source=c.source, section=c.section,
                                          score=c.fused_score, text=c.text) for c in hits]
             except Exception:
-                chunks = []  # retrieval down -> the node will decline, not improvise
+                chunks = []  # retrieval down -> the node abstains in code, never improvises
 
-        # Memory facts (max 5, unsuperseded — enforced again in the builder).
+        # Memory facts (max 5, unsuperseded), scoped to THIS customer in SQL
+        # before any LIMIT (Ch. 16 §16.6). Demo identities are not UUIDs and
+        # therefore own no memories — an honest empty list, not a guess.
         facts: list[MemoryFact] = []
         try:
-            from sqlalchemy import select
+            user_uuid = uuid.UUID(str(state.get("user_id", "")))
+        except ValueError:
+            user_uuid = None
+        if user_uuid is not None:
+            try:
+                from sqlalchemy import select
 
-            from ..db.models import Memory
-            with session_factory() as s:
-                rows = s.execute(
-                    select(Memory).where(Memory.superseded_by.is_(None)).limit(10)
-                ).scalars().all()
-                facts = [MemoryFact(id=str(r.id), fact=r.fact) for r in rows
-                         if str(r.user_id) == state.get("user_id")]
-        except Exception:
-            facts = []
+                from ..db.models import Memory
+                with session_factory() as s:
+                    rows = s.execute(
+                        select(Memory)
+                        .where(Memory.user_id == user_uuid, Memory.superseded_by.is_(None))
+                        .order_by(Memory.created_at.desc())
+                        .limit(10)
+                    ).scalars().all()
+                    facts = [MemoryFact(id=str(r.id), fact=r.fact) for r in rows]
+            except Exception:
+                facts = []
 
         # Tool definitions, scoped per node by the registry (the builder scopes
         # again — belt and suspenders; the product node ends up with none).
         tool_defs = registry.schemas(node=node) if registry is not None else []
 
+        route = NODE_ROUTES.get(node, "answer")
         ctx_state = ContextState(prompt=prompt, tool_defs=tool_defs,
                                  chunks=chunks, memory_facts=facts, history=history,
-                                 tool_results=tool_results)
-        return build_context(node, request, ctx_state, budget=budget)
+                                 tool_results=tool_results, native_transcript=transcript)
+        return build_context(node, request, ctx_state, budget=budget,
+                             output_reserve=ROUTES[route]["max_tokens"])
 
     return build_ctx

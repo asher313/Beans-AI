@@ -1,4 +1,3 @@
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -6,12 +5,18 @@ from sqlalchemy import engine_from_config, pool
 
 config = context.config
 
-# DATABASE_URL from the environment wins over the ini fallback (Ch. 3: env vars).
-env_url = os.environ.get("DATABASE_URL")
-if env_url:
-    if env_url.startswith("postgresql://"):
-        env_url = env_url.replace("postgresql://", "postgresql+psycopg://", 1)
-    config.set_main_option("sqlalchemy.url", env_url)
+# Migrations and the running app resolve the SAME database: both read the
+# repository's settings object (root .env by absolute path — Ch. 15 §15.12).
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.config import settings  # noqa: E402
+
+config.set_main_option(
+    "sqlalchemy.url",
+    settings.sqlalchemy_url.replace("%", "%%"),
+)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

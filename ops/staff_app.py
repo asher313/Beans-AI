@@ -5,7 +5,8 @@ each reply's citations and manifest summary (turning the staff into live
 evaluators), and the refund-approval queue reading pending interrupts and
 resuming graph threads on Approve/Reject.
 
-Run:  streamlit run ops/staff_app.py     (backend on BEANS_API_URL, default :8000)
+Run:  python -m streamlit run ops/staff_app.py --server.address 127.0.0.1
+      (backend on BEANS_API_URL, default :8000; staff token from BEANS_STAFF_TOKEN)
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ import httpx
 import streamlit as st
 
 API = os.environ.get("BEANS_API_URL", "http://localhost:8000")
+# The staff token is a teaching stand-in for verified staff identity (Ch. 16 §16.7).
+STAFF_HEADERS = {"X-Staff-Token": os.environ.get("BEANS_STAFF_TOKEN", "dev-staff-token")}
 
 st.set_page_config(page_title="Beans — Staff", page_icon="☕")
 st.title("Beans — Sunrise Coffee (staff)")
@@ -67,7 +70,10 @@ with st.sidebar:
     st.divider()
     st.subheader("Refund approvals")
     try:
-        pending = httpx.get(f"{API}/approvals", timeout=10).json()
+        r = httpx.get(f"{API}/approvals", headers=STAFF_HEADERS, timeout=10)
+        pending = r.json() if r.status_code == 200 else []
+        if r.status_code != 200:
+            st.caption(f"approvals unavailable: {r.status_code}")
     except Exception:
         pending = []
         st.caption("backend unreachable")
@@ -89,7 +95,7 @@ with st.sidebar:
                 # The resume path: the human's decision resumes the exact
                 # paused run (Ch. 6 interrupts). Only this path can approve.
                 out = httpx.post(f"{API}/approvals/{item['thread_id']}",
-                                 json={"approved": decided, "approved_by": "maya"},
+                                 json={"approved": decided}, headers=STAFF_HEADERS,
                                  timeout=60).json()
                 st.session_state.history.append(("assistant", out.get("message", "")))
                 st.rerun()

@@ -1,13 +1,22 @@
 """The ingestion pipeline as a queue-driven worker (Ch. 8 §8.3, Ch. 16 §16.1).
 
 Per document: parse to clean text (markdown with frontmatter, or PDF via
-pypdf) -> split on headings into ~500-token chunks with ~12% overlap, never
-mid-sentence -> attach metadata (source, section path, and the all-important
-acl tag) -> embed each chunk (Redis-cached by text fingerprint) -> upsert
-keyed by content hash so re-ingestion updates instead of duplicating.
+pypdf) -> split on headings into roughly 500-token chunks with sentence-based
+overlap, never mid-sentence -> attach metadata (source, section path, and the
+all-important acl tag) -> embed each chunk (Redis-cached per embedding space)
+-> upsert keyed by a document FINGERPRINT so re-ingestion updates instead of
+duplicating.
 
-Run the worker:   python -m src.rag.ingest worker
-Enqueue a folder: python -m src.rag.ingest enqueue data/documents
+The fingerprint covers more than the body (Ch. 8 §8.8, Ch. 16 §16.6): a
+document can be unchanged in wording and changed in meaning — an ACL flip
+from public to staff, a new chunker, a new embedding space. All of those are
+part of the fingerprint, so they all trigger a rebuild of that document.
+
+Run the worker:            python -m src.rag.ingest
+Enqueue a folder:          python -m src.rag.ingest enqueue ../data/documents
+Versioned rebuild:         python -m src.rag.ingest rebuild ../data/documents
+  (re-embeds every document in the CURRENT embedding space regardless of
+   fingerprint, and marks documents missing from the folder as deleted)
 """
 from __future__ import annotations
 
@@ -20,6 +29,7 @@ from pathlib import Path
 TARGET_CHUNK_TOKENS = 500
 OVERLAP_FRACTION = 0.12
 QUEUE_KEY = "beans:ingest:queue"
+CHUNKER_VERSION = "2"   # bump when chunking rules change: every doc rebuilds
 
 
 # --------------------------------------------------------------------------
@@ -43,6 +53,7 @@ def parse_document(path: Path) -> tuple[dict, str]:
     if path.suffix.lower() == ".pdf":
         from pypdf import PdfReader  # PDFs corrupt silently — inspect output on
         # your ugliest ten documents before trusting the parser (Ch. 8 §8.3).
+        # A scanned PDF has no text layer at all; that needs OCR, separately.
         reader = PdfReader(str(path))
         return {}, "\n\n".join(page.extract_text() or "" for page in reader.pages)
     meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -62,7 +73,9 @@ def _split_sentences(text: str) -> list[str]:
 
 def chunk_markdown(body: str, doc_title: str) -> list[dict]:
     """Split along headings; pack sections into ~500-token chunks; overlap
-    neighbors ~12% so ideas straddling a boundary survive (Ch. 8 §8.3)."""
+    neighbors by ~12% of their SENTENCES so ideas straddling a boundary
+    survive (Ch. 8 §8.3). The size target is an estimate (~4 chars/token),
+    not an exact token count; a very long sentence can exceed it."""
     sections: list[tuple[str, str]] = []  # (section_path, text)
     path_parts: list[str] = []
     current: list[str] = []
@@ -103,38 +116,67 @@ def chunk_markdown(body: str, doc_title: str) -> list[dict]:
             else:
                 chunks.append({"section_path": section_path, "text": leftover})
 
-    # Prepend a one-line situating note — measurably improves retrieval of
-    # ambiguous passages (Ch. 8 §8.3 "enrich").
+    # Prepend a one-line situating note — a retrieval hypothesis worth
+    # evaluating on your own corpus (Ch. 8 §8.3 "enrich").
     for c in chunks:
         c["text"] = f"From: {c['section_path']}\n{c['text']}"
     return chunks
 
 
 # --------------------------------------------------------------------------
+# Identity and fingerprints
+# --------------------------------------------------------------------------
+def source_identity(path: Path, root: Path | None) -> str:
+    """A stable source identity: the path relative to the corpus root, so two
+    files with the same name in different folders are different documents
+    (Ch. 8 §8.8). Falls back to the bare filename when no root is known."""
+    if root is not None:
+        try:
+            return path.resolve().relative_to(Path(root).resolve()).as_posix()
+        except ValueError:
+            pass
+    return path.name
+
+
+def document_fingerprint(body: str, acl: str, title: str) -> str:
+    """Everything that changes the index entry, hashed together: body, trusted
+    metadata (acl, title), chunker version, and the embedding space."""
+    from .embed import embedding_space
+
+    material = "\n".join([CHUNKER_VERSION, embedding_space(), acl, title, body])
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------
 # The worker
 # --------------------------------------------------------------------------
-def process_document(path: Path, session, redis_client=None) -> int:
+def process_document(path: Path, session, redis_client=None, root: Path | None = None,
+                     force: bool = False) -> int:
     from sqlalchemy import select
 
     from ..db.models import Chunk, Document
     from .embed import embed_text
 
     meta, body = parse_document(path)
+    # The ACL comes from the frontmatter of a file YOU placed in the corpus —
+    # a trusted ingestion policy. Never take an ACL from an uploaded file.
     acl = meta.get("acl", "public")
     title = meta.get("title", path.stem)
-    sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    source_uri = source_identity(path, root)
+    fingerprint = document_fingerprint(body, acl, title)
 
     doc = session.execute(
-        select(Document).where(Document.source_uri == path.name)
+        select(Document).where(Document.source_uri == source_uri)
     ).scalar_one_or_none()
-    if doc is not None and doc.sha256 == sha and doc.status == "ingested":
-        return 0  # unchanged — content-hash keying makes re-runs idempotent
+    if (doc is not None and doc.sha256 == fingerprint and doc.status == "ingested"
+            and not force):
+        return 0  # unchanged in every way that matters — idempotent re-run
     if doc is None:
-        doc = Document(source_uri=path.name, sha256=sha, acl=acl, status="pending")
+        doc = Document(source_uri=source_uri, sha256=fingerprint, acl=acl, status="pending")
         session.add(doc)
         session.flush()
     else:
-        doc.sha256, doc.acl, doc.status = sha, acl, "pending"
+        doc.sha256, doc.acl, doc.status = fingerprint, acl, "pending"
         session.query(Chunk).filter(Chunk.document_id == doc.id).delete()
 
     count = 0
@@ -147,43 +189,85 @@ def process_document(path: Path, session, redis_client=None) -> int:
     return count
 
 
-def enqueue_directory(redis_client, directory: str | Path) -> int:
-    paths = sorted(p for p in Path(directory).glob("*") if p.suffix.lower() in (".md", ".pdf"))
+def corpus_paths(directory: str | Path) -> list[Path]:
+    return sorted(p for p in Path(directory).rglob("*") if p.suffix.lower() in (".md", ".pdf"))
+
+
+def enqueue_directory(redis_client, directory: str | Path, force: bool = False) -> int:
+    root = Path(directory).resolve()
+    paths = corpus_paths(root)
     for p in paths:
-        redis_client.rpush(QUEUE_KEY, json.dumps({"path": str(p)}))
+        redis_client.rpush(QUEUE_KEY, json.dumps({"path": str(p), "root": str(root), "force": force}))
     return len(paths)
+
+
+def reconcile_deletions(session, directory: str | Path) -> int:
+    """Mark documents that no longer exist in the folder as deleted and drop
+    their chunks, so a removed policy cannot keep answering questions."""
+    from sqlalchemy import select
+
+    from ..db.models import Chunk, Document
+
+    root = Path(directory).resolve()
+    present = {source_identity(p, root) for p in corpus_paths(root)}
+    removed = 0
+    for doc in session.execute(select(Document)).scalars().all():
+        if doc.status != "deleted" and doc.source_uri not in present:
+            session.query(Chunk).filter(Chunk.document_id == doc.id).delete()
+            doc.status = "deleted"
+            removed += 1
+    return removed
 
 
 def run_worker() -> None:
     """Blocking queue consumer: jobs on, worker grinds — the request/worker
-    split that keeps slow work off the user's request path (Ch. 11 §11.3)."""
+    split that keeps slow work off the user's request path (Ch. 11 §11.3).
+    Teaching simplification: a destructive pop, so a crash mid-document loses
+    that job; production queues acknowledge after the result is durable
+    (Ch. 11 §11.7)."""
     import redis
 
     from ..config import settings
     from ..db.session import db_session
+    from .embed import embedding_space
 
     r = redis.Redis.from_url(settings.redis_url)
-    print(f"[ingest] worker listening on {QUEUE_KEY}", flush=True)
+    print(f"[ingest] worker listening on {QUEUE_KEY}; embedding space = {embedding_space()}",
+          flush=True)
     while True:
         _, raw = r.blpop(QUEUE_KEY)
         job = json.loads(raw)
         path = Path(job["path"])
+        root = Path(job["root"]) if job.get("root") else None
         try:
             with db_session() as s:
-                n = process_document(path, s, r)
+                n = process_document(path, s, r, root=root, force=bool(job.get("force")))
             print(f"[ingest] {path.name}: {n} chunks", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[ingest] FAILED {path.name}: {e}", flush=True)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) >= 2 and sys.argv[1] == "enqueue":
+def main(argv: list[str]) -> None:
+    if len(argv) >= 2 and argv[1] in ("enqueue", "rebuild"):
         import redis
 
         from ..config import settings
+        from .embed import embedding_space
 
+        directory = argv[2] if len(argv) > 2 else "data/documents"
         r = redis.Redis.from_url(settings.redis_url)
-        n = enqueue_directory(r, sys.argv[2] if len(sys.argv) > 2 else "data/documents")
-        print(f"enqueued {n} documents")
+        if argv[1] == "rebuild":
+            from ..db.session import db_session
+
+            with db_session() as s:
+                removed = reconcile_deletions(s, directory)
+            print(f"marked {removed} missing document(s) deleted")
+        n = enqueue_directory(r, directory, force=(argv[1] == "rebuild"))
+        print(f"enqueued {n} documents (force={argv[1] == 'rebuild'}) "
+              f"for embedding space {embedding_space()}")
     else:
         run_worker()
+
+
+if __name__ == "__main__":
+    main(sys.argv)

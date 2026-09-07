@@ -8,7 +8,8 @@ every caller goes through the registry.
 Tiers:
   read        — get_order, get_subscription, check_shipping_status
   reversible  — pause_subscription, resume_subscription, post_escalation
-  irreversible— issue_refund (hard $200 cap in code + HITL approval)
+  irreversible— issue_refund (hard $200 cap in code + HITL approval +
+                remaining-balance check + idempotency by approval_id)
 """
 from __future__ import annotations
 
@@ -72,6 +73,16 @@ _NOT_FOUND = ("{kind} not found for your account — IDs look like {example}. "
               "Double-check the ID or ask the customer to confirm it.")
 
 
+def _cents(amount: float) -> int:
+    """Money as integer minor units (Ch. 9 §9.5) — never compare floats."""
+    return int(round(float(amount) * 100))
+
+
+def refunded_cents(order_id: str) -> int:
+    return sum(_cents(r["amount_usd"]) for r in REFUNDS
+               if r["order_id"] == order_id and r["status"] == "issued")
+
+
 # --------------------------------------------------------------------------
 # Handlers. Every handler re-checks ownership against ctx.user_id (check 2's
 # data-level half): the agent may only touch the requesting user's records.
@@ -122,11 +133,14 @@ def resume_subscription(args: dict, ctx: UserContext) -> Any:
 
 
 def post_escalation(args: dict, ctx: UserContext) -> Any:
-    # Mock Slack post: bot-labeled, PII-minimized (Ch. 9 §9.3).
+    # Mock Slack post: bot-labeled, PII-minimized (Ch. 9 §9.3). A real handler
+    # returns the channel's delivery record; "I contacted the team" without one
+    # is not evidence (Ch. 9 §9.5).
     entry = {"channel": "#support-escalations", "bot": "beans-bot",
-             "summary": args["summary"][:500], "user_ref": ctx.user_id}
+             "summary": args["summary"][:500], "user_ref": ctx.user_id,
+             "ticket_id": f"ESC-{uuid.uuid4().hex[:8]}"}
     ESCALATIONS.append(entry)
-    return {"posted": True, "channel": entry["channel"]}
+    return {"posted": True, "channel": entry["channel"], "ticket_id": entry["ticket_id"]}
 
 
 def issue_refund(args: dict, ctx: UserContext) -> Any:
@@ -140,13 +154,27 @@ def issue_refund(args: dict, ctx: UserContext) -> Any:
     order = ORDERS.get(args["order_id"])
     if order is None or order["user_id"] != ctx.user_id:
         return _NOT_FOUND.format(kind="Order", example="ORD-#####")
-    if amount > order["total_usd"]:
-        return (f"REFUSED: ${amount:.2f} exceeds the order total "
-                f"${order['total_usd']:.2f} for {order['order_id']}.")
+
+    # Idempotency (Ch. 6 §6.8, Ch. 9 §9.5): the same approval never pays twice.
+    approval_id = args.get("approval_id")
+    if approval_id:
+        for prior in REFUNDS:
+            if prior.get("approval_id") == approval_id:
+                return prior
+
+    # Remaining refundable balance, in cents, at execution time (Ch. 16 §16.7):
+    # repeated partial refunds may never exceed what was paid.
+    remaining = _cents(order["total_usd"]) - refunded_cents(order["order_id"])
+    if _cents(amount) > remaining:
+        return (f"REFUSED: ${amount:.2f} exceeds the remaining refundable balance "
+                f"${remaining / 100:.2f} for {order['order_id']} "
+                f"(order total ${order['total_usd']:.2f}).")
+
     refund = {"refund_id": f"RFD-{uuid.uuid4().hex[:8]}", "order_id": order["order_id"],
-              "amount_usd": amount, "status": "issued", "reason": args.get("reason", "")}
+              "amount_usd": _cents(amount) / 100, "status": "issued",
+              "reason": args.get("reason", ""), "approval_id": approval_id}
     REFUNDS.append(refund)
-    order["refund_state"] = "refunded"
+    order["refund_state"] = "refunded" if _cents(amount) == remaining else "partially_refunded"
     return refund
 
 
@@ -217,6 +245,7 @@ def register_sunrise_tools(registry: ToolRegistry) -> ToolRegistry:
             "order_id": {"type": "string"},
             "amount_usd": {"type": "number", "exclusiveMinimum": 0},
             "reason": {"type": "string"},
+            "approval_id": {"type": "string"},   # set by the approval path only
         }, "required": ["order_id", "amount_usd", "reason"], "additionalProperties": False},
         tier="irreversible", handler=issue_refund,
     ))

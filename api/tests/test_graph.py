@@ -183,3 +183,94 @@ def test_unjustified_review_declines_before_any_human_is_interrupted():
     assert "__interrupt__" not in result
     assert "no qualifying policy reason" in final_text(result)
     assert all(r["tool"] != "issue_refund" for r in registry.records)
+
+
+def test_review_runs_once_in_its_own_node_and_is_grounded_in_order_facts():
+    """Ch. 6 §6.8 / Ch. 16 §16.7: the review lives in a separate checkpointed
+    node, so resuming the interrupt does NOT replay it — one scripted review is
+    enough — and its prompt carries the real order record plus the policy."""
+    llm = FakeLLM()
+    llm.script("classify", Category(label="order_issue"))
+    llm.script("answer", tool_response("issue_refund",
+                                       {"order_id": "ORD-10021", "amount_usd": 75.0,
+                                        "reason": "6 business days late"}))
+    llm.script("review", RefundReview(justified=True, rationale="delay qualifies"))  # exactly once
+    graph, registry = make_graph(llm)
+
+    result = run(graph, "Refund the $75 please", thread="t-once")
+    assert "__interrupt__" in result
+    review_prompt = llm.calls_on("review")[0]["messages"][1]["content"]
+    assert "ORD-10021" in review_prompt and "shipped" in review_prompt   # real order facts
+    assert "5 business days" in review_prompt                            # the policy text
+    assert registry.records[0]["tool"] == "get_order" and registry.records[0]["node"] == "refund"
+
+    graph.invoke(Command(resume={"approved": True, "approved_by": "maya", "approval_id": "appr-once"}),
+                 {"configurable": {"thread_id": "t-once"}})
+    assert len(llm.calls_on("review")) == 1                              # no replay
+    refunds = [r for r in registry.records if r["tool"] == "issue_refund"]
+    assert len(refunds) == 1 and refunds[0]["args"]["approval_id"] == "appr-once"
+
+
+# -- abstention, budgets, and the native transcript (Ch. 16 §16.6, §17.5) --
+def test_product_node_abstains_in_code_when_retrieval_returns_nothing():
+    from src.graph.beans import NO_EVIDENCE_TEXT
+
+    def empty_ctx(node, state):
+        return ([{"role": "system", "content": "s"}, {"role": "user", "content": "q"}],
+                {"node": node, "chunks": []})
+
+    llm = FakeLLM()
+    llm.script("classify", Category(label="product_question"))
+    registry = register_sunrise_tools(ToolRegistry(disabled=set()))
+    graph = build_beans_graph(llm, registry, empty_ctx, checkpointer=MemorySaver())
+    result = run(graph, "Do you sell espresso machines?")
+    assert final_text(result) == NO_EVIDENCE_TEXT
+    assert llm.calls_on("answer") == []          # the model was never asked
+    assert registry.records == []
+
+
+def test_oversized_request_gets_a_fixed_reply_not_a_crash():
+    from src.context.build import ContextBudgetError
+    from src.graph.beans import TOO_LONG_TEXT
+
+    def exploding_ctx(node, state):
+        raise ContextBudgetError("too big")
+
+    llm = FakeLLM()
+    registry = register_sunrise_tools(ToolRegistry(disabled=set()))
+    graph = build_beans_graph(llm, registry, exploding_ctx, checkpointer=MemorySaver())
+    result = run(graph, "x" * 50_000)
+    assert final_text(result) == TOO_LONG_TEXT and llm.calls == []
+
+
+def test_tool_call_cap_per_run_is_enforced_in_code():
+    from src.graph.beans import MAX_TOOL_CALLS_PER_RUN
+
+    llm = FakeLLM()
+    llm.script("classify", Category(label="order_issue"))
+    # every model turn asks for two tools: the run cap (8) trips before the step cap (5)
+    for _ in range(MAX_ORDER_STEPS):
+        llm.script("answer", tool_response("get_order", {"order_id": "ORD-10021"}))
+        llm.scripts["answer"][-1].tool_calls.append(
+            tool_response("check_shipping_status", {"order_id": "ORD-10021"}, call_id="call_2").tool_calls[0])
+    graph, registry = make_graph(llm)
+    result = run(graph, "keep checking")
+    assert final_text(result) == ESCALATION_TEXT
+    executed = [r for r in registry.records if r["tool"] != "post_escalation"]
+    assert len(executed) == MAX_TOOL_CALLS_PER_RUN
+    assert result["tool_calls"] == MAX_TOOL_CALLS_PER_RUN
+
+
+def test_tool_messages_carry_the_native_pairing():
+    llm = FakeLLM()
+    llm.script("classify", Category(label="order_issue"))
+    req = tool_response("get_order", {"order_id": "ORD-10021"}, call_id="tu_9")
+    req.content_blocks = [{"type": "tool_use", "id": "tu_9", "name": "get_order",
+                           "input": {"order_id": "ORD-10021"}}]
+    llm.script("answer", req, text_response("Shipped via UPS."))
+    graph, registry = make_graph(llm)
+    result = run(graph, "Where is ORD-10021?")
+    assistant_req = next(m for m in result["messages"] if m.get("blocks"))
+    tool_msg = next(m for m in result["messages"] if m["role"] == "tool")
+    assert assistant_req["blocks"][0]["id"] == tool_msg["tool_use_id"] == "tu_9"
+    assert registry.records[0]["node"] == "orders"

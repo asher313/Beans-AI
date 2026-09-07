@@ -1,53 +1,151 @@
 [
-  {"question": "How much caffeine is in the Ethiopian Light Roast?",
-   "doc": "product-catalog.md", "must_contain": "120 mg"},
-  {"question": "Is your decaf made with chemicals?",
-   "doc": "product-catalog.md", "must_contain": "swiss water"},
-  {"question": "What are the tasting notes of the Colombian?",
-   "doc": "product-catalog.md", "must_contain": "milk chocolate"},
-  {"question": "How much caffeine is left in the decaf?",
-   "doc": "product-catalog.md", "must_contain": "under 8 mg"},
-  {"question": "Do you charge extra for grinding the beans?",
-   "doc": "product-catalog.md", "must_contain": "no extra charge"},
-  {"question": "How long does the coffee stay fresh after roasting?",
-   "doc": "product-catalog.md", "must_contain": "30 days of the roast"},
-  {"question": "How much does shipping cost?",
-   "doc": "shipping-policy.md", "must_contain": "$5.95"},
-  {"question": "How much is 2-day expedited shipping?",
-   "doc": "shipping-policy.md", "must_contain": "$12.95"},
-  {"question": "Do you ship to Canada?",
-   "doc": "shipping-policy.md", "must_contain": "internationally"},
-  {"question": "How fast do orders ship after I place them?",
-   "doc": "shipping-policy.md", "must_contain": "48 hours"},
-  {"question": "My tracking hasn't moved in a week, what happens now?",
-   "doc": "shipping-policy.md", "must_contain": "5 business days"},
-  {"question": "The package says delivered but I never got it",
-   "doc": "shipping-policy.md", "must_contain": "24 hours"},
-  {"question": "My bag arrived crushed and leaking, what do I do?",
-   "doc": "shipping-policy.md", "must_contain": "photograph"},
-  {"question": "Do I have to mail back a damaged bag to get a refund?",
-   "doc": "shipping-policy.md", "must_contain": "no need to return"},
-  {"question": "Can I get my money back if I don't like the coffee?",
-   "doc": "refund-policy.md", "must_contain": "30 days"},
-  {"question": "How long does a refund take to show up?",
-   "doc": "refund-policy.md", "must_contain": "3–5 business days"},
-  {"question": "Can I pause my coffee plan while I'm on vacation?",
-   "doc": "subscription-faq.md", "must_contain": "pause"},
-  {"question": "Do subscribers get a discount?",
-   "doc": "subscription-faq.md", "must_contain": "10 percent"},
-  {"question": "When does my subscription get billed?",
-   "doc": "subscription-faq.md", "must_contain": "roast begins"},
-  {"question": "Is there a fee for cancelling my subscription?",
-   "doc": "subscription-faq.md", "must_contain": "no fee"},
-  {"question": "Do gift subscriptions renew on their own?",
-   "doc": "subscription-faq.md", "must_contain": "do not auto-renew"},
-  {"question": "What water temperature for pour over with your light roast?",
-   "doc": "brewing-guide-pourover.md", "must_contain": "205"},
-  {"question": "What coffee-to-water ratio should I use for pour over?",
-   "doc": "brewing-guide-pourover.md", "must_contain": "1:16"},
-  {"question": "Which of your coffees is best for espresso?",
-   "doc": "brewing-guide-espresso.md", "must_contain": "sumatra"},
-  {"question": "How fast should staff reply to an escalation?",
-   "doc": "staff-escalation-playbook.md", "must_contain": "2 business hours",
-   "acl": ["public", "staff"]}
+  {
+    "question": "How much caffeine is in the Ethiopian Light Roast?",
+    "doc": "product-catalog.md",
+    "must_contain": "120 mg"
+  },
+  {
+    "question": "Is your decaf made with chemicals?",
+    "doc": "product-catalog.md",
+    "must_contain": "swiss water"
+  },
+  {
+    "question": "What are the tasting notes of the Colombian?",
+    "doc": "product-catalog.md",
+    "must_contain": "milk chocolate"
+  },
+  {
+    "question": "How much caffeine is left in the decaf?",
+    "doc": "product-catalog.md",
+    "must_contain": "under 8 mg"
+  },
+  {
+    "question": "Do you charge extra for grinding the beans?",
+    "doc": "product-catalog.md",
+    "must_contain": "no extra charge"
+  },
+  {
+    "question": "How long does the coffee stay fresh after roasting?",
+    "doc": "product-catalog.md",
+    "must_contain": "30 days of the roast"
+  },
+  {
+    "question": "How much does shipping cost?",
+    "doc": "shipping-policy.md",
+    "must_contain": "$5.95"
+  },
+  {
+    "question": "How much is 2-day expedited shipping?",
+    "doc": "shipping-policy.md",
+    "must_contain": "$12.95"
+  },
+  {
+    "question": "Do you ship to Canada?",
+    "doc": "shipping-policy.md",
+    "must_contain": "internationally"
+  },
+  {
+    "question": "How fast do orders ship after I place them?",
+    "doc": "shipping-policy.md",
+    "must_contain": "48 hours"
+  },
+  {
+    "question": "My tracking hasn't moved in a week, what happens now?",
+    "doc": "shipping-policy.md",
+    "must_contain": "5 business days"
+  },
+  {
+    "question": "The package says delivered but I never got it",
+    "doc": "shipping-policy.md",
+    "must_contain": "24 hours"
+  },
+  {
+    "question": "My bag arrived crushed and leaking, what do I do?",
+    "doc": "shipping-policy.md",
+    "must_contain": "photograph"
+  },
+  {
+    "question": "Do I have to mail back a damaged bag to get a refund?",
+    "doc": "shipping-policy.md",
+    "must_contain": "no need to return"
+  },
+  {
+    "question": "Can I get my money back if I don't like the coffee?",
+    "doc": "refund-policy.md",
+    "must_contain": "30 days"
+  },
+  {
+    "question": "How long does a refund take to show up?",
+    "doc": "refund-policy.md",
+    "must_contain": "3–5 business days"
+  },
+  {
+    "question": "Can I pause my coffee plan while I'm on vacation?",
+    "doc": "subscription-faq.md",
+    "must_contain": "pause"
+  },
+  {
+    "question": "Do subscribers get a discount?",
+    "doc": "subscription-faq.md",
+    "must_contain": "10 percent"
+  },
+  {
+    "question": "When does my subscription get billed?",
+    "doc": "subscription-faq.md",
+    "must_contain": "roast begins"
+  },
+  {
+    "question": "Is there a fee for cancelling my subscription?",
+    "doc": "subscription-faq.md",
+    "must_contain": "no fee"
+  },
+  {
+    "question": "Do gift subscriptions renew on their own?",
+    "doc": "subscription-faq.md",
+    "must_contain": "do not auto-renew"
+  },
+  {
+    "question": "What water temperature for pour over with your light roast?",
+    "doc": "brewing-guide-pourover.md",
+    "must_contain": "205"
+  },
+  {
+    "question": "What coffee-to-water ratio should I use for pour over?",
+    "doc": "brewing-guide-pourover.md",
+    "must_contain": "1:16"
+  },
+  {
+    "question": "Which of your coffees is best for espresso?",
+    "doc": "brewing-guide-espresso.md",
+    "must_contain": "sumatra"
+  },
+  {
+    "question": "How fast should staff reply to an escalation?",
+    "doc": "staff-escalation-playbook.md",
+    "must_contain": "2 business hours",
+    "acl": [
+      "public",
+      "staff"
+    ]
+  },
+  {
+    "question": "Do you offer tea or hot chocolate?",
+    "doc": null
+  },
+  {
+    "question": "Where is your nearest café location?",
+    "doc": null
+  },
+  {
+    "question": "Can I pay with cryptocurrency?",
+    "doc": null
+  },
+  {
+    "question": "Who is the CEO of Sunrise Coffee?",
+    "doc": null
+  },
+  {
+    "question": "What is the capital of France?",
+    "doc": null
+  }
 ]

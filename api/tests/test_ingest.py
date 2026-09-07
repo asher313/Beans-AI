@@ -24,6 +24,45 @@ def test_chunks_carry_section_paths_and_situating_notes():
     assert all(c["text"].startswith("From: Shipping Policy > ") for c in chunks)
 
 
+def test_fingerprint_changes_when_only_the_acl_or_embedding_space_changes(monkeypatch):
+    """Ch. 8 §8.8 / Ch. 16 §16.6: unchanged wording, changed meaning. A
+    public->staff flip and a switch of embedding space must both force a rebuild."""
+    from src.config import settings
+    from src.rag.ingest import document_fingerprint
+
+    monkeypatch.setattr(settings, "openai_api_key", None)
+    public = document_fingerprint("same body", "public", "Playbook")
+    staff = document_fingerprint("same body", "staff", "Playbook")
+    assert public != staff
+    monkeypatch.setattr(settings, "openai_api_key", "sk-test")
+    real_space = document_fingerprint("same body", "public", "Playbook")
+    assert real_space != public
+
+
+def test_embedding_cache_key_names_the_space(monkeypatch):
+    from src.config import settings
+    from src.rag.embed import _cache_key, embedding_space
+
+    monkeypatch.setattr(settings, "openai_api_key", None)
+    assert embedding_space().startswith("pseudo:")
+    pseudo_key = _cache_key("hello")
+    monkeypatch.setattr(settings, "openai_api_key", "sk-test")
+    assert embedding_space().startswith("openai:text-embedding-3-small:1536")
+    assert _cache_key("hello") != pseudo_key      # a real vector never reuses a pseudo one
+
+
+def test_source_identity_is_relative_to_the_corpus_root(tmp_path):
+    from src.rag.ingest import source_identity
+
+    root = tmp_path / "docs"
+    (root / "brewing").mkdir(parents=True)
+    a = root / "guide.md"
+    b = root / "brewing" / "guide.md"
+    a.write_text("a"); b.write_text("b")
+    assert source_identity(a, root) == "guide.md"
+    assert source_identity(b, root) == "brewing/guide.md"   # same filename, different document
+
+
 def test_long_sections_split_with_overlap_never_mid_sentence():
     sentence = "This sentence is exactly long enough to matter for chunk packing purposes. "
     body = "# Guide\n\n## Long\n" + sentence * 120

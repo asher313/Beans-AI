@@ -1,13 +1,18 @@
 """The retrieval ladder as one function (Ch. 8 §8.5, Ch. 16 §16.2).
 
-rewrite the query standalone (small model) -> vector search AND keyword
+rewrite the query standalone (small model) -> vector search AND lexical
 search, BOTH permission-filtered in the SQL WHERE clause -> reciprocal-rank
 fusion -> optional rerank hook -> keep top 6 -> answerability gate (return
-empty below the score threshold, so callers say "I don't have that" instead
-of improvising).
+empty below the evidence thresholds, so callers say "I don't have that"
+instead of improvising — and the product node's CODE, not its prompt,
+turns an empty result into an abstention; Ch. 16 §16.6).
 
 The ACL filter lives in SQL, where no model can talk its way past it —
 Ch. 14 Principle One in the flesh: the retriever is a security boundary.
+
+The lexical half is PostgreSQL full-text search (ts_rank), not BM25: related
+purpose, different scoring. Identifiers such as order numbers belong to
+authorized structured tool queries, not to document search.
 """
 from __future__ import annotations
 
@@ -19,8 +24,12 @@ from sqlalchemy import text as sql
 
 K_FINAL = 6
 FETCH_K = 30
-RRF_K = 60                 # standard reciprocal-rank-fusion constant
-SIMILARITY_THRESHOLD = 0.35  # answerability gate: below this, say "I don't know"
+RRF_K = 60                    # standard reciprocal-rank-fusion constant
+# The two evidence scores are NOT on one calibrated scale (cosine similarity
+# in 0..1 versus ts_rank), so each side has its own threshold (Ch. 16 §16.6).
+# Tune both against labeled answerable AND unanswerable questions.
+SIMILARITY_THRESHOLD = 0.35   # vector side: cosine similarity
+KEYWORD_THRESHOLD = 0.05      # lexical side: ts_rank
 
 
 @dataclass
@@ -43,7 +52,8 @@ class RewrittenQuery(BaseModel):
 # --------------------------------------------------------------------------
 def rrf_fuse(rankings: Sequence[Sequence[str]], k: int = RRF_K) -> list[tuple[str, float]]:
     """Reciprocal rank fusion: score(id) = sum over lists of 1/(k + rank).
-    Simple, effective, and tolerant of incomparable underlying scores (Ch. 8)."""
+    Merges RANKS, not raw scores — simple, effective, and tolerant of
+    incomparable underlying scores (Ch. 8)."""
     scores: dict[str, float] = {}
     for ranking in rankings:
         for rank, cid in enumerate(ranking):
@@ -52,17 +62,21 @@ def rrf_fuse(rankings: Sequence[Sequence[str]], k: int = RRF_K) -> list[tuple[st
 
 
 def apply_answerability_gate(
-    candidates: list[Candidate], threshold: float = SIMILARITY_THRESHOLD
+    candidates: list[Candidate],
+    threshold: float = SIMILARITY_THRESHOLD,
+    keyword_threshold: float = KEYWORD_THRESHOLD,
 ) -> list[Candidate]:
-    """If even the best candidate is weak, return NOTHING: 'I don't have that
-    information' beats an improvisation (Ch. 8 §8.5). The gate looks at the
-    best raw evidence (vector similarity or a keyword hit), not fused scores,
-    which are rank-based and not threshold-comparable."""
+    """If even the best evidence is weak, return NOTHING: 'I don't have that
+    information' beats an improvisation (Ch. 8 §8.5). Each evidence type is
+    judged against its own bar: vector similarity against `threshold`,
+    lexical rank against `keyword_threshold`. A score is not a probability
+    of correctness — measure false acceptance and false rejection on labeled
+    questions before trusting either number (Ch. 8 §8.8)."""
     if not candidates:
         return []
-    best = max(max(c.vector_score for c in candidates),
-               max(c.keyword_score for c in candidates))
-    return candidates if best >= threshold else []
+    best_vector = max(c.vector_score for c in candidates)
+    best_keyword = max(c.keyword_score for c in candidates)
+    return candidates if (best_vector >= threshold or best_keyword >= keyword_threshold) else []
 
 
 def rewrite_query(llm, query: str, history: list[dict] | None) -> str:
@@ -104,6 +118,7 @@ def retrieve(
     k: int = K_FINAL,
     fetch_k: int = FETCH_K,
     threshold: float = SIMILARITY_THRESHOLD,
+    keyword_threshold: float = KEYWORD_THRESHOLD,
     rerank: Callable[[str, list[Candidate]], list[Candidate]] | None = None,
     tracer=None,
 ) -> list[Candidate]:
@@ -112,26 +127,26 @@ def retrieve(
     acl = list(permitted_acl)
 
     # Vector search — ACL filtered IN the WHERE clause (the security boundary).
+    # Deleted documents never answer: status is filtered too (Ch. 8 §8.8).
     vector_rows = session.execute(sql(
         """
         SELECT c.id::text AS id, d.source_uri AS source, c.section_path AS section,
                c.text AS text, 1 - (c.embedding <=> CAST(:qvec AS vector)) AS score
         FROM chunks c JOIN documents d ON d.id = c.document_id
-        WHERE d.acl = ANY(:acl) AND c.embedding IS NOT NULL
+        WHERE d.acl = ANY(:acl) AND d.status = 'ingested' AND c.embedding IS NOT NULL
         ORDER BY c.embedding <=> CAST(:qvec AS vector)
         LIMIT :fetch_k
         """
     ), {"qvec": str(qvec), "acl": acl, "fetch_k": fetch_k}).mappings().all()
 
-    # Keyword search (Postgres full-text; the BM25-style half of hybrid search)
-    # — exact strings like order numbers and product codes live here (Ch. 8).
+    # Lexical search (Postgres full-text; the second half of hybrid search).
     keyword_rows = session.execute(sql(
         """
         SELECT c.id::text AS id, d.source_uri AS source, c.section_path AS section,
                c.text AS text,
                ts_rank(to_tsvector('english', c.text), plainto_tsquery('english', :q)) AS score
         FROM chunks c JOIN documents d ON d.id = c.document_id
-        WHERE d.acl = ANY(:acl)
+        WHERE d.acl = ANY(:acl) AND d.status = 'ingested'
           AND to_tsvector('english', c.text) @@ plainto_tsquery('english', :q)
         ORDER BY score DESC
         LIMIT :fetch_k
@@ -156,10 +171,11 @@ def retrieve(
         candidates.append(cand)
 
     # Optional rerank hook: a careful second look over a generous first pass.
+    # None is wired by default; a cross-encoder or hosted reranker drops in here.
     if rerank is not None:
         candidates = rerank(standalone, candidates)
 
-    top = apply_answerability_gate(candidates[:k], threshold)
+    top = apply_answerability_gate(candidates[:k], threshold, keyword_threshold)
     if tracer is not None:
         tracer.log_retrieval(query=standalone, permitted_acl=acl,
                              chunk_ids=[c.id for c in top],

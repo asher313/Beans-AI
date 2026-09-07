@@ -5,7 +5,7 @@ audit trail; memories with source_msg and superseded_by implements the memory
 rules; chunks carries the pgvector meaning index; documents.acl is the
 permission tag the retriever filters on inside SQL; prompts holds the
 versioned system prompts the context builder loads; sessions.cost_usd is the
-running per-session cost total.
+running per-session cost total; approvals is the durable HITL queue (0002).
 """
 from __future__ import annotations
 
@@ -114,3 +114,22 @@ class Prompt(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+class Approval(Base):
+    """A paused refund as a durable record (Ch. 16 §16.7): the queue survives
+    restarts, and its status transition is atomic — pending -> approved or
+    rejected exactly once."""
+    __tablename__ = "approvals"
+    __table_args__ = (CheckConstraint("status IN ('pending','approved','rejected')",
+                                      name="approvals_status_check"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[str] = mapped_column(Text, unique=True)
+    user_id: Mapped[str] = mapped_column(Text)
+    order_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    amount_usd: Mapped[float] = mapped_column(Numeric(10, 2))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    review: Mapped[dict | None] = mapped_column(JsonCol, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    approved_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

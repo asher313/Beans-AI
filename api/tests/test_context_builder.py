@@ -128,3 +128,51 @@ def test_stalest_tool_results_trimmed_first():
 
 def test_estimate_tokens_rough_heuristic():
     assert estimate_tokens("abcd" * 100) == 100
+
+
+# -- the budget as an INVARIANT (Ch. 10 §10.6, Ch. 16 §16.6) ---------------
+def test_giant_task_raises_instead_of_claiming_the_limit_held():
+    import pytest
+
+    from src.context.build import ContextBudgetError
+
+    # The review's probe: a 40,000-character task against an 8,000-token budget.
+    with pytest.raises(ContextBudgetError):
+        build_context("orders", "x" * 40_000, full_state(), budget=8000, output_reserve=1024)
+
+
+def test_output_reserve_uses_the_routes_real_allowance():
+    _, manifest = build_context("orders", "hi", full_state(), budget=8000, output_reserve=1024)
+    assert manifest["budget"]["output_reserve"] == 1024            # not the 400 headroom share
+    assert manifest["budget"]["fits"] is True
+    est = manifest["budget"]["estimated_input_tokens"]
+    assert est + 1024 <= 8000
+
+
+def test_insufficient_reserve_is_loud():
+    import pytest
+
+    from src.context.build import ContextBudgetError
+
+    # System prompt + task fit, but the reserve alone blows the budget.
+    with pytest.raises(ContextBudgetError):
+        build_context("orders", "hi", full_state(), budget=1000, output_reserve=1024)
+
+
+def test_tool_schemas_are_counted():
+    fat = [dict(t, input_schema={"type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(60)}})
+           for t in TOOL_DEFS]
+    _, lean = build_context("orders", "hi", full_state(), budget=8000)
+    _, heavy = build_context("orders", "hi", full_state(tool_defs=fat), budget=8000)
+    assert heavy["budget"]["spent"]["system_tools"] > lean["budget"]["spent"]["system_tools"]
+
+
+def test_native_transcript_is_appended_after_the_task_in_protocol_order():
+    pair = [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "get_order", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "{}"}]},
+    ]
+    messages, manifest = build_context("orders", "and now?", full_state(native_transcript=pair))
+    assert messages[1]["content"].rstrip().endswith("</task>")   # the assembled context ends with the task
+    assert messages[2] == pair[0] and messages[3] == pair[1]      # then the untouched native pair
+    assert manifest["native_transcript_messages"] == 2

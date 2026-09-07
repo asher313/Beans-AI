@@ -2,7 +2,9 @@
 
 Wires the three choke points built in Chapter 15 — the model client, the
 tool registry with the mock-backed Sunrise tools, and the hand-rolled loop
-of Ch. 6 §6.7 — and asks one real question. Requires only ANTHROPIC_API_KEY
+of Ch. 6 §6.7 — and asks one real question. Every tool call names its node,
+so the execution-time allowlist applies, and the transcript keeps the native
+tool_use/tool_result pairing. Requires only ANTHROPIC_API_KEY
 in .env; no Docker, no database.
 
 Run (from api/, venv active):
@@ -14,6 +16,7 @@ the security boundary is already on duty.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -31,17 +34,25 @@ SYSTEM = (
 
 
 def agent_loop(llm, registry, messages, user, max_steps=5):
-    """Roughly fifteen lines that make everything real (Ch. 2, 6)."""
+    """Roughly fifteen lines that make everything real (Ch. 2, 6) — and keep
+    the provider transcript intact (Ch. 15 §15.13)."""
     for _ in range(max_steps):        # the budget, in code (Ch. 2)
         resp = llm.complete("answer", messages,
-                            tools=registry.schemas())
+                            tools=registry.schemas(node="orders"))
         if not resp.wants_tool:
             return resp.text          # done: a real answer
+        # Preserve the pair: the assistant's own returned blocks, then one
+        # tool_result per tool_use, matched by id — never flattened prose.
+        messages.append({"role": "assistant",
+                         "content": resp.content_blocks})
+        results = []
         for call in resp.tool_calls:  # the model PROPOSES;
             result = registry.execute(     # the registry disposes
-                call.name, call.args, ctx=user)
-            messages.append({"role": "tool",
-                             "content": f"[{call.name}] {result}"})
+                call.name, call.args, ctx=user, node="orders")
+            results.append({"type": "tool_result",
+                            "tool_use_id": call.id,
+                            "content": json.dumps(result, default=str)})
+        messages.append({"role": "user", "content": results})
     return "Let me connect you with our team."
 
 

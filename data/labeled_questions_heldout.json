@@ -1,0 +1,59 @@
+[
+  {
+    "question": "What does a 12 oz bag of the Sumatra cost?",
+    "doc": "product-catalog.md",
+    "must_contain": "$19.50"
+  },
+  {
+    "question": "Which coffee is in the Breakfast Blend?",
+    "doc": "product-catalog.md",
+    "must_contain": "ethiopian and colombian"
+  },
+  {
+    "question": "When does my expedited order ship if I order on a Saturday?",
+    "doc": "shipping-policy.md",
+    "must_contain": "monday or tuesday"
+  },
+  {
+    "question": "Do you require a signature for deliveries?",
+    "doc": "shipping-policy.md",
+    "must_contain": "signature"
+  },
+  {
+    "question": "Can I get a refund on a subscription order that hasn't shipped?",
+    "doc": "refund-policy.md",
+    "must_contain": "before dispatch"
+  },
+  {
+    "question": "How do I ask for a refund by email?",
+    "doc": "refund-policy.md",
+    "must_contain": "hello@sunrisecoffee.example"
+  },
+  {
+    "question": "How often can a subscription ship?",
+    "doc": "subscription-faq.md",
+    "must_contain": "1, 2, or 4 weeks"
+  },
+  {
+    "question": "How much water for 25 grams of coffee?",
+    "doc": "brewing-guide-pourover.md",
+    "must_contain": "400 g"
+  },
+  {
+    "question": "How hot should steamed milk be?",
+    "doc": "brewing-guide-espresso.md",
+    "must_contain": "140"
+  },
+  {
+    "question": "Do you sell espresso machines?",
+    "doc": null
+  },
+  {
+    "question": "What is the weather in Denver today?",
+    "doc": null
+  },
+  {
+    "question": "Can Beans help me file my taxes?",
+    "doc": null
+  }
+]

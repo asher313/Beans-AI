@@ -1,0 +1,26 @@
+# The offline gate (Ch. 17 §17.2): no Docker, no keys, no network. It catches
+# the regressions these tests cover — nothing more is claimed.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (locked)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r api/requirements.lock
+          python -m pip check
+      - name: Unit tests
+        working-directory: api
+        run: python -m pytest -q
+      - name: Offline eval gate
+        working-directory: api
+        run: python tests/evals/run_checks.py

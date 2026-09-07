@@ -41,6 +41,16 @@ def test_gate_on_empty_input():
     assert apply_answerability_gate([], threshold=0.35) == []
 
 
+def test_gate_judges_each_evidence_type_against_its_own_bar():
+    # cosine similarity and ts_rank are not on one scale (Ch. 16 §16.6):
+    # a lexical hit below the KEYWORD bar does not pass just because it is
+    # above the (unrelated) vector threshold number.
+    weak_lexical = [Candidate(id="c", source="s", section="", text="t",
+                              vector_score=0.0, keyword_score=0.02)]
+    assert apply_answerability_gate(weak_lexical, threshold=0.35, keyword_threshold=0.05) == []
+    assert apply_answerability_gate(weak_lexical, threshold=0.35, keyword_threshold=0.01) == weak_lexical
+
+
 def test_rewrite_query_uses_small_model_with_history():
     llm = FakeLLM()
     llm.script("classify", RewrittenQuery(standalone_query="caffeine content of Sunrise decaf"))

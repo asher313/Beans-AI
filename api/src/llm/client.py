@@ -10,10 +10,17 @@ NO OTHER FILE IN THIS PROJECT MAY IMPORT THE `anthropic` SDK. That single
 choke point is what lets Beans swap models in one file when the market shifts
 (separation of concerns, Ch. 4) and is one of the three components whose
 instrumentation traces the entire system (Ch. 12 §12.2).
+
+Message format (Ch. 15 §15.13): our internal list carries a leading
+{"role": "system"} entry and, for tool use, NATIVE provider content —
+an assistant message whose content is the returned block list (text +
+tool_use) followed by a user message whose content is the matching
+tool_result blocks, paired by tool_use_id. Those pass through untouched.
+A legacy {"role": "tool"} text entry is flattened into a labeled user
+message so older callers still work.
 """
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass, field
 from typing import Any, Type
@@ -23,16 +30,18 @@ from pydantic import BaseModel, ValidationError
 from ..config import settings
 
 # Route table: task shape -> model tier (Ch. 7 §7.4 routing cascade).
-# classify: cheap and constant (60-80% of calls); answer: the workhorse;
-# review: frontier reasoning reserved for refund-justification review (Ch. 7).
+# classify: cheap bounded tasks; answer: the workhorse; review: frontier
+# reasoning reserved for refund-justification review (Ch. 7). Count the real
+# mix in your own traces before assuming any split.
 ROUTES: dict[str, dict[str, Any]] = {
     "classify": {"tier": "small", "max_tokens": 200},
     "answer": {"tier": "mid", "max_tokens": 1024},
     "review": {"tier": "frontier", "max_tokens": 1024},
 }
 
-# Snapshot pricing, USD per million tokens (verify against current provider docs
-# before trusting cost dashboards — Ch. 18 §18.1: snapshot knowledge).
+# Snapshot pricing, USD per million tokens — a configurable ESTIMATE for the
+# dashboards, not a measured price guarantee (verify against provider docs;
+# Ch. 18 §18.1: snapshot knowledge).
 PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
     "small": (1.00, 5.00),
     "mid": (3.00, 15.00),
@@ -65,6 +74,10 @@ class LLMResponse:
     input_tokens: int = 0
     output_tokens: int = 0
     stop_reason: str | None = None
+    cost_usd: float = 0.0
+    # The provider's returned content blocks, verbatim (as plain dicts), so
+    # the graph can preserve the native tool_use/tool_result pairing.
+    content_blocks: list[dict] = field(default_factory=list)
 
     @property
     def wants_tool(self) -> bool:
@@ -75,8 +88,12 @@ class LLMResponse:
 # Tracing (Ch. 12): a tiny interface so the client never depends on a vendor.
 # Langfuse if configured; a no-op otherwise. Traces contain prompts, i.e. user
 # data — the real deployment gives them database-grade protection (Ch. 12).
+# Tracing failures are swallowed on purpose: telemetry may fail softly, and
+# make_tracer() reports at startup whether it is live (Ch. 17 §17.5 Gate Five).
 # --------------------------------------------------------------------------
 class NoopTracer:
+    live = False
+
     def log_llm(self, **kw) -> None:  # noqa: D102
         pass
 
@@ -88,6 +105,8 @@ class NoopTracer:
 
 
 class LangfuseTracer(NoopTracer):
+    live = True
+
     def __init__(self) -> None:
         from langfuse import Langfuse  # lazy: only imported when configured
 
@@ -96,6 +115,7 @@ class LangfuseTracer(NoopTracer):
             public_key=settings.langfuse_public_key,
             secret_key=settings.langfuse_secret_key,
         )
+        self.dropped = 0   # count of events that failed to send — make it visible
 
     def log_llm(self, *, route: str, model: str, input_tokens: int, output_tokens: int,
                 latency_s: float, cost_usd: float, **kw) -> None:
@@ -109,7 +129,7 @@ class LangfuseTracer(NoopTracer):
             else:                                          # langfuse v2
                 self._lf.generation(name=f"llm.{route}", model=model, usage=usage, metadata=meta)
         except Exception:
-            pass  # tracing must never take the agent down
+            self.dropped += 1  # tracing must never take the agent down — but count it
 
     def _event(self, name: str, meta: dict) -> None:
         try:
@@ -118,7 +138,7 @@ class LangfuseTracer(NoopTracer):
             else:                                          # langfuse v2
                 self._lf.event(name=name, metadata=meta)
         except Exception:
-            pass
+            self.dropped += 1
 
     def log_tool(self, **kw) -> None:
         self._event(f"tool.{kw.get('tool', 'unknown')}", kw)
@@ -141,13 +161,14 @@ def make_tracer() -> NoopTracer:
 # --------------------------------------------------------------------------
 def _split_system(messages: list[dict]) -> tuple[str, list[dict]]:
     """Anthropic takes the system prompt as a separate parameter; our internal
-    message format carries it as a leading {"role": "system"} entry."""
+    message format carries it as a leading {"role": "system"} entry. Native
+    block-content messages pass through untouched; legacy text tool results
+    are flattened into a labeled user message."""
     system_parts, rest = [], []
     for m in messages:
         if m["role"] == "system":
             system_parts.append(m["content"])
         elif m["role"] == "tool":
-            # Tool results already flattened to labeled text by the context builder.
             rest.append({"role": "user", "content": f"[tool result]\n{m['content']}"})
         else:
             rest.append({"role": m["role"], "content": m["content"]})
@@ -165,12 +186,22 @@ def _strip_fences(text: str) -> str:
     return t.strip()
 
 
+def _block_to_dict(block: Any) -> dict:
+    if hasattr(block, "model_dump"):
+        return block.model_dump(exclude_none=True)
+    if isinstance(block, dict):
+        return dict(block)
+    return {k: v for k, v in vars(block).items() if not k.startswith("_")}
+
+
 class LLM:
     """The single door to every model provider."""
 
-    def __init__(self, tracer: NoopTracer | None = None) -> None:
+    def __init__(self, tracer: NoopTracer | None = None, client: Any = None) -> None:
         self.tracer = tracer or NoopTracer()
-        self._client = None  # constructed lazily so importing this module needs no key
+        # Constructed lazily so importing this module needs no key; tests
+        # inject a fake client to inspect the exact outgoing request.
+        self._client = client
 
     @property
     def client(self):
@@ -200,11 +231,12 @@ class LLM:
         raw, latency = self._call_with_retries(model, cfg["max_tokens"], system, msgs, tools)
         resp = self._parse(raw, model)
 
-        cost = self._cost(cfg["tier"], resp.input_tokens, resp.output_tokens)
+        resp.cost_usd = self._cost(cfg["tier"], resp.input_tokens, resp.output_tokens)
         # Every call traced: route, model, tokens, latency, cost (Ch. 12 §12.2).
         self.tracer.log_llm(
             route=route, model=model, input_tokens=resp.input_tokens,
-            output_tokens=resp.output_tokens, latency_s=latency, cost_usd=cost,
+            output_tokens=resp.output_tokens, latency_s=latency, cost_usd=resp.cost_usd,
+            stop_reason=resp.stop_reason,
         )
 
         if schema is None:
@@ -229,7 +261,11 @@ class LLM:
 
     # -- internals ---------------------------------------------------------
     def _call_with_retries(self, model, max_tokens, system, msgs, tools):
-        import anthropic
+        try:
+            import anthropic
+            status_error, conn_error = anthropic.APIStatusError, anthropic.APIConnectionError
+        except ImportError:  # a fake client under test needs no SDK installed
+            status_error = conn_error = ()
 
         last_err: Exception | None = None
         for attempt in range(3):  # up to 3 tries
@@ -241,14 +277,14 @@ class LLM:
                 if tools:
                     kwargs["tools"] = tools
                 return self.client.messages.create(**kwargs), time.time() - t0
-            except anthropic.APIStatusError as e:
+            except status_error as e:
                 # Retry only rate limits and server errors; our own bad requests
                 # (4xx) are bugs to surface, not to retry (Ch. 7 §7.6).
                 retryable = e.status_code in RETRYABLE_STATUS or e.status_code >= 500
                 if not retryable or attempt == 2:
                     raise
                 last_err = e
-            except anthropic.APIConnectionError as e:
+            except conn_error as e:
                 if attempt == 2:
                     raise
                 last_err = e
@@ -257,8 +293,9 @@ class LLM:
 
     @staticmethod
     def _parse(raw: Any, model: str) -> LLMResponse:
-        text_parts, tool_calls = [], []
+        text_parts, tool_calls, blocks = [], [], []
         for block in raw.content:
+            blocks.append(_block_to_dict(block))
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type == "tool_use":
@@ -270,6 +307,7 @@ class LLM:
             input_tokens=raw.usage.input_tokens,
             output_tokens=raw.usage.output_tokens,
             stop_reason=raw.stop_reason,
+            content_blocks=blocks,
         )
 
     @staticmethod

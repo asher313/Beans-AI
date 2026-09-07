@@ -7,20 +7,21 @@ services:
       POSTGRES_USER: beans
       POSTGRES_PASSWORD: devpassword
       POSTGRES_DB: beans
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]   # loopback only (Ch. 14)
     volumes:
       - pgdata:/var/lib/postgresql/data    # data survives restarts
       - ./docker/initdb:/docker-entrypoint-initdb.d  # creates the langfuse database
 
   redis:
     image: redis:7
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
 
   langfuse:
-    # Major-version pinned, never :latest (Ch. 13: pin everything). For production,
-    # pin an exact patch tag from https://hub.docker.com/r/langfuse/langfuse/tags.
+    # A major-version tag is not an immutable pin (Ch. 13 §13.7). This is a
+    # historical v2 teaching stack; a new deployment follows the supported
+    # Langfuse release's infrastructure guide. Optional: start db + redis first.
     image: langfuse/langfuse:2
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     depends_on: [db]
     environment:
       DATABASE_URL: postgresql://beans:devpassword@db:5432/langfuse

@@ -150,6 +150,51 @@ def test_schemas_scoped_per_node():
     assert len(reg.schemas()) == 7  # unscoped: the full sunrise toolset
 
 
+def test_execution_time_allowlist_refuses_tools_outside_the_node():
+    """Ch. 14 §14.6: omitting a schema is exposure control; THIS is enforcement.
+    A model that somehow emits pause_subscription inside the orders step is
+    refused by code, and the product step can execute nothing at all."""
+    reg = make_registry()
+    refused = reg.execute("pause_subscription", {"subscription_id": "SUB-2001"},
+                          ctx=PRIYA, node="orders")
+    assert isinstance(refused, str) and "not permitted" in refused
+    assert reg.records[-1]["node"] == "orders" and not reg.records[-1]["ok"]
+    nothing = reg.execute("get_order", {"order_id": "ORD-10021"}, ctx=PRIYA, node="product")
+    assert isinstance(nothing, str) and "not permitted" in nothing
+    allowed = reg.execute("get_order", {"order_id": "ORD-10021"}, ctx=PRIYA, node="orders")
+    assert isinstance(allowed, dict)
+
+
+# -- money: remaining balance + idempotency (Ch. 9 §9.5, Ch. 16 §16.7) ------
+def test_repeated_partial_refunds_cannot_exceed_the_order_total():
+    """The review's probe: two approved $100 refunds against one $111 order.
+    The second must be refused at execution time, whatever was approved."""
+    sunrise.REFUNDS.clear()
+    sunrise.ORDERS["ORD-10021"]["refund_state"] = "none"
+    reg = make_registry()
+    first = reg.execute("issue_refund", {"order_id": "ORD-10021", "amount_usd": 100.0,
+                                         "reason": "late"}, ctx=PRIYA, approved=True, approved_by="maya")
+    assert isinstance(first, dict) and first["status"] == "issued"
+    second = reg.execute("issue_refund", {"order_id": "ORD-10021", "amount_usd": 100.0,
+                                          "reason": "late again"}, ctx=PRIYA, approved=True, approved_by="maya")
+    assert isinstance(second, str) and "remaining refundable balance" in second
+    assert sunrise.refunded_cents("ORD-10021") == 10000
+    sunrise.REFUNDS.clear()
+    sunrise.ORDERS["ORD-10021"]["refund_state"] = "none"
+
+
+def test_same_approval_id_never_pays_twice():
+    sunrise.REFUNDS.clear()
+    reg = make_registry()
+    args = {"order_id": "ORD-10035", "amount_usd": 10.0, "reason": "damaged", "approval_id": "appr-1"}
+    a = reg.execute("issue_refund", dict(args), ctx=PRIYA, approved=True, approved_by="maya")
+    b = reg.execute("issue_refund", dict(args), ctx=PRIYA, approved=True, approved_by="maya")
+    assert a["refund_id"] == b["refund_id"]           # the replay recovered the first outcome
+    assert sunrise.refunded_cents("ORD-10035") == 1000
+    sunrise.REFUNDS.clear()
+    sunrise.ORDERS["ORD-10035"]["refund_state"] = "none"
+
+
 # -- timeout (check 4) -------------------------------------------------------
 def test_hung_tool_times_out_without_hanging_the_agent():
     """Check 4 for real: a handler that never returns must not block the loop —
